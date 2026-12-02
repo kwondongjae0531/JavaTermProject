@@ -51,6 +51,7 @@ public class MainFrame extends JFrame {
     private String detailOrigin = "HISTORY";
 
     private Long returnRecordId;
+    private boolean returnToHistoryDay;
 
     public MainFrame(Member member, Runnable onLogout) {
 
@@ -75,8 +76,11 @@ public class MainFrame extends JFrame {
             @Override
             public void windowClosing(WindowEvent e) {
 
-                if (canLeaveWorkout())
+                if (canLeaveWorkout()) {
+                    if (workoutPage != null) workoutPage.rememberResume();
+                    else WorkoutDayDialog.clearResume(controller.getMemberId());
                     dispose();
+                }
             }
         });
 
@@ -112,6 +116,7 @@ public class MainFrame extends JFrame {
                         openDetail(record.getRecordId(), "HOME"))
         );
 
+        homePanel.setRoutineStart(day -> runAction(() -> startRoutineFromHome(day)));
         replacePage("HOME", homePanel);
 
         root.add(pages, BorderLayout.CENTER);
@@ -123,6 +128,12 @@ public class MainFrame extends JFrame {
         root.add(navigation, BorderLayout.SOUTH);
 
         display("HOME");
+        if (WorkoutDayDialog.hasResume(controller.getMemberId())) SwingUtilities.invokeLater(() -> runAction(() -> {
+            if (!"HOME".equals(currentPage)) return;
+            boolean exists = controller.getRecords().stream().anyMatch(r -> r.getWorkoutDate().equals(LocalDate.now()));
+            if (exists) { openWorkout(LocalDate.now(), null, false); workoutPage.restoreResume(); }
+            WorkoutDayDialog.clearResume(controller.getMemberId());
+        }));
     }
 
     // 상단 로고 및 프로필
@@ -180,6 +191,7 @@ public class MainFrame extends JFrame {
     private void logout() {
 
         if (!canLeaveWorkout()) return;
+        WorkoutDayDialog.clearResume(controller.getMemberId());
 
         dispose();
 
@@ -226,7 +238,10 @@ public class MainFrame extends JFrame {
 
         button.addActionListener(e -> {
 
-            if (currentPage.equals(key)) return;
+            // 홈 탭을 다시 눌러도 과거 날짜에서 오늘로 돌아갈 수 있도록 한다.
+            if (currentPage.equals(key)
+                    && (!"HOME".equals(key)
+                    || homePanel.getDate().equals(LocalDate.now()))) return;
 
             if (!canLeaveWorkout()) return;
 
@@ -262,6 +277,7 @@ public class MainFrame extends JFrame {
     private void display(String key) {
 
         currentPage = key;
+        if (!"HOME".equals(key)) homePanel.clearSavedFeedback();
 
         layout.show(pages, key);
 
@@ -272,7 +288,7 @@ public class MainFrame extends JFrame {
         navigation.setVisible(!workout);
 
         String selectedTab = key.equals("DETAIL")
-                ? "HISTORY" : key;
+                ? ("STATS".equals(detailOrigin) ? "STATS" : "HISTORY") : key;
 
         for (var entry : navButtons.entrySet()) {
 
@@ -324,6 +340,14 @@ public class MainFrame extends JFrame {
                     controller.getExercises(),
                     id -> runAction(() ->
                             openDetail(id, "HISTORY")),
+                    date -> runAction(() -> {
+                        openWorkout(date, null);
+                        returnToHistoryDay = true;
+                    }),
+                    record -> runAction(() -> {
+                        openWorkout(record.getWorkoutDate(), record.getRecordId());
+                        returnToHistoryDay = true;
+                    }),
                     controller);
 
             replacePage("HISTORY", historyPanel);
@@ -334,8 +358,13 @@ public class MainFrame extends JFrame {
 
     private void showStats() throws SQLException {
 
-        StatisticsDialog stats =
-                new StatisticsDialog(this, controller);
+        StatisticsDialog.ViewState state = null;
+        if (pageMap.get("STATS") instanceof StatisticsDialog previous) {
+            state = previous.viewState();
+        }
+        StatisticsDialog stats = new StatisticsDialog(this, controller,
+                id -> runAction(() -> openDetail(id, "STATS")));
+        stats.restoreViewState(state);
 
         replacePage("STATS", stats);
 
@@ -346,11 +375,30 @@ public class MainFrame extends JFrame {
 
     private void startFromHome() throws SQLException {
 
-        openWorkout(homePanel.getDate(), null);
+        openWorkout(homePanel.getDate(), null, true);
+    }
+
+    private void startRoutineFromHome(LocalDate source) throws SQLException {
+        LocalDate target = homePanel.getDate();
+        if (!target.equals(LocalDate.now()) || !source.isBefore(target)) return;
+        WorkoutDayDialog page = new WorkoutDayDialog(this, controller, target,
+                () -> runAction(this::finishWorkout));
+        if (!page.startFromRoutine(source)) return;
+        returnRecordId = null;
+        returnToHistoryDay = false;
+        workoutPage = page;
+        replacePage("WORKOUT", page);
+        display("WORKOUT");
     }
 
     private void openWorkout(
             LocalDate date, Long recordId)
+            throws SQLException {
+        openWorkout(date, recordId, false);
+    }
+
+    private void openWorkout(
+            LocalDate date, Long recordId, boolean fromHome)
             throws SQLException {
 
         WorkoutDayDialog newPage = new WorkoutDayDialog(
@@ -359,7 +407,11 @@ public class MainFrame extends JFrame {
                 date,
                 () -> runAction(this::finishWorkout));
 
+        if (fromHome)
+            newPage.openInitialPickerIfEmpty();
+
         returnRecordId = recordId;
+        returnToHistoryDay = false;
 
         workoutPage = newPage;
 
@@ -387,12 +439,19 @@ public class MainFrame extends JFrame {
     private void finishWorkout() throws SQLException {
 
         if (!canLeaveWorkout()) return;
+        WorkoutDayDialog.clearResume(controller.getMemberId());
 
         Long id = returnRecordId;
+        boolean confirmed = workoutPage != null && workoutPage.consumeFinishConfirmation();
 
-        if (id == null) {
+        if (returnToHistoryDay) {
+
+            showHistory(true);
+
+        } else if (id == null) {
 
             showHome(false);
+            if (confirmed) homePanel.showSavedFeedback();
 
         } else {
 
@@ -412,6 +471,7 @@ public class MainFrame extends JFrame {
         }
 
         returnRecordId = null;
+        returnToHistoryDay = false;
     }
 
     // 운동 기록 상세
@@ -455,6 +515,10 @@ public class MainFrame extends JFrame {
         if ("HOME".equals(detailOrigin)) {
 
             showHome(false);
+
+        } else if ("STATS".equals(detailOrigin)) {
+
+            showStats();
 
         } else {
 
@@ -939,9 +1003,13 @@ public class MainFrame extends JFrame {
 
             showHome(false);
 
+        } else if ("STATS".equals(detailOrigin)) {
+
+            showStats();
+
         } else {
 
-            showHistory(false);
+            showHistory(true);
         }
     }
 

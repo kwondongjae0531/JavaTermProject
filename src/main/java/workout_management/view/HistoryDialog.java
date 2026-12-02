@@ -21,7 +21,21 @@ import static workout_management.util.AppTheme.*;
 public class HistoryDialog extends JPanel {
 
     private final WorkoutController controller;
+    private final JFrame owner;
+    private final Consumer<WorkoutRecord> onEditRecord;
+    private final Map<Long, ArrayList<SetRecord>> daySets = new HashMap<>();
+    private final Set<Long> collapsedRecords = new HashSet<>();
+    private final DayContent dayContent = new DayContent();
     private final Consumer<Long> onOpen;
+    private final Consumer<LocalDate> onEditDay;
+    private LocalDate openedDate;
+    private int listScroll;
+    private int visibleDayCount;
+    private final Map<Row, LocalDate> dayDates = new HashMap<>();
+    private final JLabel pageTitle = bold("운동 기록", PAGE_TITLE, TEXT);
+    private final JButton backButton = textButton("←");
+    private JPanel searchRow;
+    private JScrollPane scroll;
 
     private final ArrayList<WorkoutRecord> records;
     private final Map<Long, Exercise> exercises = new HashMap<>();
@@ -82,12 +96,17 @@ public class HistoryDialog extends JPanel {
             ArrayList<WorkoutRecord> records,
             ArrayList<Exercise> exercises,
             Consumer<Long> onOpen,
+            Consumer<LocalDate> onEditDay,
+            Consumer<WorkoutRecord> onEditRecord,
             WorkoutController controller) throws SQLException {
 
         super(new BorderLayout(0, 10));
 
         this.controller = controller;
+        this.owner = owner;
+        this.onEditRecord = onEditRecord;
         this.onOpen = onOpen;
+        this.onEditDay = onEditDay;
         this.records = new ArrayList<>(records);
 
         for (Exercise exercise : exercises) {
@@ -107,13 +126,22 @@ public class HistoryDialog extends JPanel {
         JPanel title = new JPanel(new BorderLayout());
         title.setOpaque(false);
 
-        title.add(bold("운동 기록", PAGE_TITLE, TEXT),
-                BorderLayout.WEST);
+        backButton.setFont(AppTheme.regular(24));
+        backButton.setForeground(TEXT);
+        backButton.setPreferredSize(new Dimension(34, 44));
+        backButton.setToolTipText("날짜 목록으로 돌아가기");
+        backButton.getAccessibleContext().setAccessibleName("날짜 목록으로 돌아가기");
+        backButton.addActionListener(e -> closeDay());
+        backButton.setVisible(false);
+        title.add(backButton, BorderLayout.WEST);
+        title.add(pageTitle, BorderLayout.CENTER);
 
         selectButton.setPreferredSize(new Dimension(65, 44));
 
-        selectButton.addActionListener(e ->
-                setSelectionMode(!selectionMode));
+        selectButton.addActionListener(e -> {
+            if (openedDate != null && !selectionMode) showDayMenu();
+            else setSelectionMode(!selectionMode);
+        });
 
         title.add(selectButton, BorderLayout.EAST);
 
@@ -122,7 +150,7 @@ public class HistoryDialog extends JPanel {
 
         // 검색창
 
-        JPanel searchRow = new JPanel(new BorderLayout(8, 0));
+        searchRow = new JPanel(new BorderLayout(8, 0));
 
         searchRow.setOpaque(false);
 
@@ -144,6 +172,7 @@ public class HistoryDialog extends JPanel {
 
         search.getAccessibleContext()
                 .setAccessibleName("운동 검색");
+        ViewSupport.clearSearchOnEscape(search);
 
         filterButton.setPreferredSize(new Dimension(76, 44));
 
@@ -201,7 +230,7 @@ public class HistoryDialog extends JPanel {
 
         setupList();
 
-        JScrollPane scroll = new JScrollPane(list);
+        scroll = new JScrollPane(list);
 
         scroll.setBorder(null);
         scroll.getViewport().setBackground(BG);
@@ -224,7 +253,7 @@ public class HistoryDialog extends JPanel {
 
         deleteButton.addActionListener(e -> deleteSelected());
 
-        deletePanel.add(deleteButton);
+        deletePanel.add(deleteButton, BorderLayout.CENTER);
 
         deletePanel.setVisible(false);
 
@@ -253,7 +282,7 @@ public class HistoryDialog extends JPanel {
             try {
 
                 reloadData();
-                refresh();
+                refreshKeepingScroll();
 
             } catch (SQLException ex) {
 
@@ -274,14 +303,9 @@ public class HistoryDialog extends JPanel {
         ArrayList<Exercise> updatedExercises =
                 controller.getExercises();
 
-        Map<Long, Integer> updatedCounts = new HashMap<>();
-
-        for (WorkoutRecord record : updatedRecords) {
-
-            updatedCounts.put(
-                    record.getRecordId(),
-                    controller.getSets(record.getRecordId()).size());
-        }
+        Map<Long, Integer> updatedCounts = controller.getSetCounts();
+        Map<Long, ArrayList<SetRecord>> updatedSets = openedDate == null
+                ? Map.of() : controller.getAllSets();
 
         records.clear();
         records.addAll(updatedRecords);
@@ -296,18 +320,15 @@ public class HistoryDialog extends JPanel {
 
         setCounts.clear();
         setCounts.putAll(updatedCounts);
+        daySets.clear();
+        daySets.putAll(updatedSets);
     }
 
     private void loadSetCounts() throws SQLException {
 
+        Map<Long, Integer> counts = controller.getSetCounts();
         setCounts.clear();
-
-        for (WorkoutRecord record : records) {
-
-            setCounts.put(
-                    record.getRecordId(),
-                    controller.getSets(record.getRecordId()).size());
-        }
+        setCounts.putAll(counts);
     }
 
     // 필터 화면
@@ -469,45 +490,37 @@ public class HistoryDialog extends JPanel {
             JPanel empty = new JPanel(new GridBagLayout());
 
             empty.setBackground(BG);
-            empty.setPreferredSize(new Dimension(300, 180));
+            empty.setPreferredSize(new Dimension(300, 120));
 
-            JPanel content = vertical();
-
-            JLabel icon = new JLabel(
-                    new NavigationIcon("HISTORY"));
-
-            icon.setForeground(MUTED);
-            icon.setAlignmentX(Component.CENTER_ALIGNMENT);
-
-            JLabel message = label(row.name(), 14, MUTED);
-
-            message.setAlignmentX(Component.CENTER_ALIGNMENT);
-
-            content.add(icon);
-            content.add(Box.createVerticalStrut(14));
-            content.add(message);
-
-            empty.add(content);
+            empty.add(ViewSupport.emptyState("HISTORY", row.name()));
 
             return empty;
         }
 
-        // 날짜 제목
-
+        // 날짜 카드: 날짜, 부위, 현재 필터에 맞는 종목·세트 수를 표시합니다.
         if (row.type() == 0) {
-
             GroupRow panel = new GroupRow(
-                    CARD, true, false);
+                    active && focused ? FIELD : CARD, true, row.last());
+            panel.setLayout(new BorderLayout(10, 0));
+            panel.setBorder(new EmptyBorder(12, 14, 12, 14));
+            panel.setPreferredSize(new Dimension(300, row.last() ? 88 : 52));
 
-            panel.setLayout(new BorderLayout(8, 0));
-
-            panel.setBorder(
-                    new EmptyBorder(14, 14, 10, 14));
-
-            panel.setPreferredSize(new Dimension(300, 52));
-
-            panel.add(bold(row.name(), 15, TEXT),
-                    BorderLayout.CENTER);
+            JPanel info = vertical();
+            info.add(bold(row.name(), 15, TEXT));
+            if (row.last()) {
+                info.add(Box.createVerticalStrut(6));
+                for (String detail : row.meta().split("\n")) {
+                    info.add(label(detail, 12, MUTED));
+                }
+            }
+            JPanel middle = new JPanel(new GridBagLayout());
+            middle.setOpaque(false);
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.weightx = 1;
+            gbc.fill = GridBagConstraints.HORIZONTAL;
+            gbc.anchor = GridBagConstraints.WEST;
+            middle.add(info, gbc);
+            panel.add(middle, BorderLayout.CENTER);
 
             if (selectionMode) {
                 List<Long> ids = dayIds.getOrDefault(row, List.of());
@@ -517,10 +530,11 @@ public class HistoryDialog extends JPanel {
                 check.setPreferredSize(new Dimension(22, 22));
                 panel.add(check, BorderLayout.WEST);
             }
-
-            panel.add(label(row.meta(), 12, MUTED),
-                    BorderLayout.EAST);
-
+            if (!row.last()) {
+                panel.add(label(row.meta(), 12, MUTED), BorderLayout.EAST);
+            } else if (!selectionMode) {
+                panel.add(label("›", 22, MUTED), BorderLayout.EAST);
+            }
             return panel;
         }
 
@@ -529,7 +543,7 @@ public class HistoryDialog extends JPanel {
         if (row.type() == 1) {
 
             GroupRow panel = new GroupRow(
-                    CARD, false, false);
+                    CARD, row.first(), row.last());
 
             panel.setLayout(new BorderLayout());
 
@@ -580,15 +594,18 @@ public class HistoryDialog extends JPanel {
             panel.add(check, BorderLayout.WEST);
         }
 
-        JPanel right = new JPanel(
-                new FlowLayout(FlowLayout.RIGHT, 8, 0));
-
+        JPanel right = new JPanel();
+        right.setLayout(new BoxLayout(right, BoxLayout.X_AXIS));
         right.setOpaque(false);
-
-        right.add(label(row.meta(), 12, MUTED));
-
-        if (!selectionMode)
-            right.add(label("›", 20, MUTED));
+        JLabel meta = label(row.meta(), 12, MUTED);
+        meta.setAlignmentY(Component.CENTER_ALIGNMENT);
+        right.add(meta);
+        if (!selectionMode) {
+            JLabel arrow = label("›", 20, MUTED);
+            arrow.setAlignmentY(Component.CENTER_ALIGNMENT);
+            right.add(Box.createHorizontalStrut(8));
+            right.add(arrow);
+        }
 
         panel.add(right, BorderLayout.EAST);
 
@@ -619,7 +636,7 @@ public class HistoryDialog extends JPanel {
 
                     Row row = model.get(index);
                     if (row.record() != null
-                            || (selectionMode && row.type() == 0)) {
+                            || row.type() == 0) {
 
                         list.setSelectedIndex(index);
                         list.ensureIndexIsVisible(index);
@@ -634,6 +651,12 @@ public class HistoryDialog extends JPanel {
     private void activate(Row row) {
 
         if (row == null) return;
+
+        if (row.type() == 0 && !selectionMode) {
+            LocalDate date = dayDates.get(row);
+            if (date != null) openDay(date);
+            return;
+        }
 
         if (selectionMode && row.type() == 0) {
             List<Long> ids = dayIds.getOrDefault(row, List.of());
@@ -684,7 +707,59 @@ public class HistoryDialog extends JPanel {
         });
     }
 
+    private void openDay(LocalDate date) {
+        try {
+            Map<Long, ArrayList<SetRecord>> loaded = controller.getAllSets();
+            daySets.clear();
+            daySets.putAll(loaded);
+        } catch (SQLException ex) {
+            error(ex.getMessage());
+            return;
+        }
+        listScroll = scroll.getVerticalScrollBar().getValue();
+        collapsedRecords.clear();
+        openedDate = date;
+        filterPanel.setVisible(false);
+        setSelectionMode(false);
+        refresh();
+        restoreScroll(0);
+    }
+
+    private void closeDay() {
+        openedDate = null;
+        collapsedRecords.clear();
+        daySets.clear();
+        setSelectionMode(false);
+        refresh();
+        restoreScroll(listScroll);
+    }
+
+    private void refreshKeepingScroll() {
+        LocalDate before = openedDate;
+        int position = scroll.getVerticalScrollBar().getValue();
+        refresh();
+        restoreScroll(Objects.equals(before, openedDate) ? position : listScroll);
+    }
+
+    private void restoreScroll(int position) {
+        LocalDate date = openedDate;
+        SwingUtilities.invokeLater(() -> {
+            if (Objects.equals(date, openedDate)) {
+                scroll.getVerticalScrollBar().setValue(position);
+            }
+        });
+    }
+
+    private String dateTitle(LocalDate date) {
+        return date.format(DateTimeFormatter.ofPattern(
+                date.getYear() == LocalDate.now().getYear()
+                        ? "M월 d일 EEEE" : "yyyy년 M월 d일 EEEE",
+                Locale.KOREAN));
+    }
+
     private void refresh() {
+
+        dateField.setRecordedDates(CalendarField.recordedDates(records, setCounts));
 
         String keyword = normalize(search.getText());
 
@@ -703,6 +778,7 @@ public class HistoryDialog extends JPanel {
         selected.clear();
         visibleIds.clear();
         dayIds.clear();
+        dayDates.clear();
         model.clear();
 
         for (WorkoutRecord record : sorted) {
@@ -736,83 +812,73 @@ public class HistoryDialog extends JPanel {
                             key -> new ArrayList<>())
                     .add(record);
 
-            visibleIds.add(record.getRecordId());
         }
 
+        // 날짜 상세는 현재 검색·필터 조건에 맞는 기록만 표시합니다.
+        if (openedDate != null) {
+            if (groups.containsKey(openedDate)) {
+                var day = groups.get(openedDate);
+                groups.clear();
+                groups.put(openedDate, day);
+            } else {
+                // 마지막 종목 삭제 또는 날짜 이동으로 비어 있으면 목록 복귀
+                openedDate = null;
+                collapsedRecords.clear();
+                daySets.clear();
+                selectionMode = false;
+            }
+        }
+
+        visibleDayCount = groups.size();
+        boolean expanded = openedDate != null || !keyword.isEmpty();
         int dayCount = 0;
 
         for (var day : groups.entrySet()) {
-
-            if (dayCount > 0) {
-
-                model.addElement(new Row(
-                        3, "", "", null, false, false));
+            if (dayCount++ > 0) {
+                model.addElement(new Row(3, "", "", null, false, false));
             }
 
-            dayCount++;
-
             LocalDate workoutDate = day.getKey();
+            List<WorkoutRecord> dayRecords = day.getValue().values().stream()
+                    .flatMap(Collection::stream).toList();
 
-            String title = workoutDate.format(
-                    DateTimeFormatter.ofPattern(
-                            workoutDate.getYear()
-                                    == LocalDate.now().getYear()
-                                    ? "M월 d일 EEEE"
-                                    : "yyyy년 M월 d일 EEEE",
-                            Locale.KOREAN));
+            List<Long> ids = dayRecords.stream()
+                    .map(WorkoutRecord::getRecordId).toList();
+            visibleIds.addAll(ids);
 
-            int totalExercises = day.getValue()
-                    .values()
-                    .stream()
-                    .mapToInt(List::size)
+            int totalSets = dayRecords.stream()
+                    .mapToInt(r -> setCounts.getOrDefault(r.getRecordId(), 0))
                     .sum();
+            String parts = String.join(" · ", day.getValue().keySet());
 
-            int totalSets = day.getValue()
-                    .values()
-                    .stream()
-                    .flatMap(Collection::stream)
-                    .mapToInt(record -> setCounts.getOrDefault(
-                            record.getRecordId(), 0))
-                    .sum();
+            if (openedDate == null) {
+                Row dayRow = new Row(0, dateTitle(workoutDate),
+                        expanded ? totalSets + "세트" : parts + "\n"
+                                + dayRecords.size() + "종목 · " + totalSets + "세트",
+                        null, true, !expanded);
+                dayIds.put(dayRow, ids);
+                dayDates.put(dayRow, workoutDate);
+                model.addElement(dayRow);
+            }
 
-            Row dayRow = new Row(
-                    0, title,
-                    totalSets + "세트",
-                    null, true, false);
-            dayIds.put(dayRow, day.getValue().values().stream()
-                    .flatMap(Collection::stream)
-                    .map(WorkoutRecord::getRecordId)
-                    .toList());
-            model.addElement(dayRow);
+            if (!expanded) continue;
 
             int current = 0;
-
+            boolean firstGroup = true;
             for (var group : day.getValue().entrySet()) {
-
                 List<WorkoutRecord> items = group.getValue();
-
-                model.addElement(new Row(
-                        1, group.getKey(),
-                        items.size() + "종목",
-                        null, false, false));
+                model.addElement(new Row(1, group.getKey(),
+                        items.size() + "종목", null,
+                        openedDate != null && firstGroup, false));
+                firstGroup = false;
 
                 for (WorkoutRecord record : items) {
-
                     current++;
-
-                    Exercise exercise = exercises.get(
-                            record.getExerciseId());
-
-                    int sets = setCounts.getOrDefault(
-                            record.getRecordId(), 0);
-
-                    model.addElement(new Row(
-                            2,
-                            exercise.getExerciseName(),
+                    Exercise exercise = exercises.get(record.getExerciseId());
+                    int sets = setCounts.getOrDefault(record.getRecordId(), 0);
+                    model.addElement(new Row(2, exercise.getExerciseName(),
                             sets == 0 ? "미기록" : sets + "세트",
-                            record,
-                            false,
-                            current == totalExercises));
+                            record, false, current == dayRecords.size()));
                 }
             }
         }
@@ -828,9 +894,208 @@ public class HistoryDialog extends JPanel {
         }
 
         list.clearSelection();
-
+        backButton.setVisible(openedDate != null);
+        pageTitle.setText(openedDate == null ? "운동 기록" : dateTitle(openedDate));
+        pageTitle.setFont(AppTheme.bold(openedDate == null ? PAGE_TITLE : 21));
+        searchRow.setVisible(openedDate == null);
+        if (openedDate != null) filterPanel.setVisible(false);
         updateFilterButton();
+        if (openedDate != null) rebuildDayContent();
         updateSelection();
+    }
+
+    // 날짜 상세: 읽기 전용 세트 표와 실제 버튼을 사용합니다.
+    // 검색 결과와 다중 삭제는 기존 리스트를 그대로 사용합니다.
+    private void rebuildDayContent() {
+        dayContent.removeAll();
+        for (int i = 0; i < model.size(); i++) {
+            Row row = model.get(i);
+            if (row.type() == 1) {
+                JPanel heading = new JPanel(new BorderLayout());
+                heading.setOpaque(false);
+                heading.setBorder(new EmptyBorder(0, 2, 0, 2));
+                heading.add(bold(row.name(), 13, MUTED), BorderLayout.WEST);
+                heading.add(label(row.meta(), 11, MUTED), BorderLayout.EAST);
+                fullWidth(heading, 22);
+                dayContent.add(heading);
+                dayContent.add(Box.createVerticalStrut(6));
+            } else if (row.type() == 2) {
+                dayContent.add(createDayCard(row));
+                dayContent.add(Box.createVerticalStrut(10));
+            }
+        }
+        dayContent.revalidate();
+        dayContent.repaint();
+    }
+
+    private JPanel createDayCard(Row row) {
+        WorkoutRecord record = row.record();
+        long id = record.getRecordId();
+        List<SetRecord> sets = setsFor(id);
+        boolean bodyweight = WorkoutDayDialog.isBodyweight(row.name());
+        RoundedPanel card = new RoundedPanel(CARD);
+        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
+        card.setBorder(new EmptyBorder(10, 12, 10, 12));
+
+        JPanel header = new JPanel(new BorderLayout(4, 0));
+        header.setOpaque(false);
+        JButton title = textButton(row.name());
+        title.setFont(AppTheme.bold(15));
+        title.setForeground(TEXT);
+        title.setHorizontalAlignment(SwingConstants.LEFT);
+        title.setMargin(new Insets(0, 0, 0, 0));
+        title.setToolTipText(row.name() + " · 접기/펼치기");
+        header.add(title, BorderLayout.CENTER);
+
+        JPanel actions = new JPanel();
+        actions.setOpaque(false);
+        actions.setLayout(new BoxLayout(actions, BoxLayout.X_AXIS));
+        JLabel countLabel = label(sets.size() + "세트", 11, MUTED);
+        JButton toggle = textButton("⌄");
+        toggle.setFont(AppTheme.regular(19));
+        toggle.setMargin(new Insets(0, 0, 0, 0));
+        toggle.setPreferredSize(new Dimension(28, 32));
+        JButton menu = textButton("···");
+        menu.setFont(AppTheme.regular(20));
+        menu.setMargin(new Insets(0, 0, 0, 0));
+        menu.setPreferredSize(new Dimension(30, 32));
+        menu.setToolTipText(row.name() + " 기록 메뉴");
+        menu.getAccessibleContext().setAccessibleName(row.name() + " 기록 메뉴");
+        menu.addActionListener(e -> showExerciseMenu(menu, row, sets));
+        actions.add(countLabel);
+        actions.add(Box.createHorizontalStrut(4));
+        actions.add(toggle);
+        actions.add(menu);
+        header.add(actions, BorderLayout.EAST);
+        fullWidth(header, 36);
+        card.add(header);
+
+        JPanel table = vertical();
+        JSeparator line = new JSeparator();
+        line.setForeground(LINE);
+        line.setMaximumSize(new Dimension(Integer.MAX_VALUE, 1));
+        table.add(line);
+        table.add(Box.createVerticalStrut(4));
+        table.add(setTableRow(new String[]{"세트", bodyweight ? "추가 kg" : "kg", "횟수", "휴식"}, true));
+        for (SetRecord set : sets) {
+            Integer rest = set.getRestSeconds();
+            table.add(setTableRow(new String[]{
+                    Integer.toString(set.getSetNo()),
+                    WorkoutDayDialog.formatWeight(set.getWeightKg(), bodyweight),
+                    Integer.toString(set.getReps()),
+                    rest == null ? "—" : String.format(Locale.ROOT, "%d:%02d", rest / 60, rest % 60)
+            }, false));
+        }
+        if (sets.isEmpty()) {
+            JLabel empty = label("저장된 세트가 없어요.", 12, MUTED);
+            empty.setHorizontalAlignment(SwingConstants.CENTER);
+            fullWidth(empty, 30);
+            table.add(empty);
+        }
+        card.add(table);
+        Runnable apply = () -> {
+            boolean expanded = !collapsedRecords.contains(id);
+            table.setVisible(expanded);
+            toggle.setText(expanded ? "⌃" : "⌄");
+            toggle.setToolTipText(expanded ? "접기" : "펼치기");
+            toggle.getAccessibleContext().setAccessibleName(row.name() + (expanded ? " 접기" : " 펼치기"));
+            card.revalidate();
+            dayContent.revalidate();
+            dayContent.repaint();
+        };
+        ActionListener change = e -> {
+            if (!collapsedRecords.add(id)) collapsedRecords.remove(id);
+            apply.run();
+        };
+        title.addActionListener(change);
+        toggle.addActionListener(change);
+        apply.run();
+        return card;
+    }
+
+    private JPanel setTableRow(String[] values, boolean heading) {
+        JPanel row = new JPanel(new GridLayout(1, 4, 4, 0));
+        row.setOpaque(false);
+        for (int i = 0; i < values.length; i++) {
+            boolean main = !heading && (i == 1 || i == 2);
+            JLabel cell = main ? bold(values[i], 14, TEXT) : label(values[i], heading ? 11 : 12, MUTED);
+            cell.setHorizontalAlignment(SwingConstants.CENTER);
+            row.add(cell);
+        }
+        fullWidth(row, heading ? 27 : 32);
+        return row;
+    }
+
+    private List<SetRecord> setsFor(long id) {
+        List<SetRecord> sets = daySets.get(id);
+        return sets == null ? List.of() : sets.stream()
+                .sorted(Comparator.comparingInt(SetRecord::getSetNo)).toList();
+    }
+
+    private void showDayMenu() {
+        JPopupMenu menu = ViewSupport.actionMenu();
+        menu.add(ViewSupport.actionItem("이 날짜 운동 추가·수정", "edit", false, () -> {
+            if (openedDate != null) onEditDay.accept(openedDate);
+        }));
+        menu.add(ViewSupport.actionItem("여러 기록 선택", "select", false, () -> setSelectionMode(true)));
+        showMenu(menu, selectButton);
+    }
+
+    private void showExerciseMenu(JButton button, Row row, List<SetRecord> currentSets) {
+        WorkoutRecord record = row.record();
+        JPopupMenu menu = ViewSupport.actionMenu();
+        menu.add(ViewSupport.actionItem("기록 수정", "edit", false, () -> onEditRecord.accept(record)));
+        WorkoutRecord previous = records.stream()
+                .filter(r -> r.getExerciseId() == record.getExerciseId()
+                        && r.getWorkoutDate().isBefore(record.getWorkoutDate())
+                        && !setsFor(r.getRecordId()).isEmpty())
+                .max(Comparator.comparing(WorkoutRecord::getWorkoutDate)
+                        .thenComparingLong(WorkoutRecord::getRecordId)).orElse(null);
+        if (previous != null) {
+            menu.add(ViewSupport.actionItem("이전 운동 비교", "compare", false, () -> new ComparisonDialog(owner, row.name(),
+                    previous, setsFor(previous.getRecordId()), record, currentSets).setVisible(true)));
+        }
+        menu.add(ViewSupport.actionItem("상세 기록", "detail", false, () -> {
+            selectedRecordId = record.getRecordId();
+            onOpen.accept(record.getRecordId());
+        }));
+        ViewSupport.actionSeparator(menu);
+        menu.add(ViewSupport.actionItem("기록 삭제", "delete", true, () -> deleteOne(record, row.name())));
+        showMenu(menu, button);
+    }
+
+    private void showMenu(JPopupMenu menu, JButton button) {
+        menu.show(button, Math.min(0, button.getWidth() - menu.getPreferredSize().width), button.getHeight() + 4);
+    }
+
+    private void deleteOne(WorkoutRecord record, String name) {
+        if (!AppDialogs.confirm(this, "운동 기록 삭제", name + "의 기록과 모든 세트를 삭제할까요?",
+                "취소", "삭제", true)) return;
+        long id = record.getRecordId();
+        try {
+            controller.deleteRecord(id);
+            records.removeIf(r -> r.getRecordId() == id);
+            setCounts.remove(id);
+            daySets.remove(id);
+            collapsedRecords.remove(id);
+            selectedRecordId = null;
+            refreshKeepingScroll();
+        } catch (SQLException ex) {
+            error(ex.getMessage());
+        }
+    }
+
+    private static class DayContent extends JPanel implements Scrollable {
+        DayContent() {
+            setBackground(BG);
+            setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
+            setBorder(new EmptyBorder(0, 0, 0, 3));
+        }
+        public Dimension getPreferredScrollableViewportSize() { return new Dimension(360, 500); }
+        public int getScrollableUnitIncrement(Rectangle r, int orientation, int direction) { return 20; }
+        public int getScrollableBlockIncrement(Rectangle r, int orientation, int direction) { return Math.max(20, r.height - 40); }
+        public boolean getScrollableTracksViewportWidth() { return true; }
+        public boolean getScrollableTracksViewportHeight() { return false; }
     }
 
     private void updateFilterButton() {
@@ -861,12 +1126,6 @@ public class HistoryDialog extends JPanel {
         selected.clear();
         list.clearSelection();
 
-        selectButton.setText(enabled ? "취소" : "선택");
-
-        allButton.setVisible(enabled);
-
-        deletePanel.setVisible(enabled);
-
         updateSelection();
     }
 
@@ -886,20 +1145,30 @@ public class HistoryDialog extends JPanel {
 
     private void updateSelection() {
 
-        long days = 0;
-
-        for (int i = 0; i < model.size(); i++) {
-
-            if (model.get(i).type() == 0) days++;
+        boolean dayView = openedDate != null && !selectionMode;
+        selectButton.setText(selectionMode ? "취소" : dayView ? "···" : "선택");
+        selectButton.setFont(AppTheme.regular(dayView ? 23 : 13));
+        selectButton.setToolTipText(dayView ? "날짜 기록 메뉴" : null);
+        selectButton.getAccessibleContext().setAccessibleName(dayView ? "날짜 기록 메뉴" : selectButton.getText());
+        allButton.setVisible(selectionMode);
+        deleteButton.setVisible(selectionMode);
+        deletePanel.setVisible(selectionMode);
+        Component view = dayView ? dayContent : list;
+        if (scroll.getViewport().getView() != view) {
+            scroll.setViewportView(view);
         }
 
+        int sets = visibleIds.stream().mapToInt(id -> setCounts.getOrDefault(id, 0)).sum();
+        String summary = openedDate == null
+                ? visibleDayCount + "일 · " + visibleIds.size() + "종목"
+                : visibleIds.size() + "종목 · " + sets + "세트"
+                    + ((!normalize(search.getText()).isEmpty() || partCombo.getSelectedIndex() > 0)
+                        ? " · 필터 적용" : "");
         count.setText(selectionMode
-                ? (selected.isEmpty() ? "날짜 또는 종목을 선택하세요"
-                   : selected.size() + "개 선택됨")
-                : days + "일 · " + visibleIds.size() + "종목");
+                ? (selected.isEmpty() ? "삭제할 기록을 선택하세요" : selected.size() + "개 선택됨")
+                : summary);
         count.setToolTipText(selectionMode
-                ? "날짜를 선택하면 현재 표시된 해당 날짜의 종목이 모두 선택됩니다."
-                : null);
+                ? "현재 표시된 기록만 선택됩니다." : null);
 
         allButton.setText(
                 !selected.isEmpty()
@@ -948,6 +1217,8 @@ public class HistoryDialog extends JPanel {
                         record -> record.getRecordId() == id);
 
                 setCounts.remove(id);
+                daySets.remove(id);
+                collapsedRecords.remove(id);
 
                 deleted++;
             }
@@ -963,7 +1234,7 @@ public class HistoryDialog extends JPanel {
 
         setSelectionMode(false);
 
-        refresh();
+        refreshKeepingScroll();
     }
 
     // 공통 UI
@@ -1251,7 +1522,7 @@ public class HistoryDialog extends JPanel {
                         0, height / 2,
                         width, height - height / 2);
 
-            if (first) {
+            if (first && !last) {
 
                 g.setColor(LINE);
 

@@ -5,6 +5,8 @@ import workout_management.domain.SetRecord;
 
 import java.sql.*;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 
 public class SetRecordRepository {
 
@@ -57,6 +59,58 @@ public class SetRecordRepository {
         }
 
         return setList;
+    }
+
+    // 회원별 세트 개수: 기록 목록에서 반복 조회하지 않도록 한 번에 집계
+    public Map<Long, Integer> selectCounts(long memberId) throws SQLException {
+        Map<Long, Integer> counts = new HashMap<>();
+        String sql = """
+                SELECT s.record_id, COUNT(*) AS set_count
+                FROM set_record s
+                JOIN workout_record r ON r.record_id = s.record_id
+                WHERE r.member_id = ?
+                GROUP BY s.record_id
+                """;
+        try (Connection con = JDBCConnector.getConnection();
+             PreparedStatement pstmt = con.prepareStatement(sql)) {
+            pstmt.setLong(1, memberId);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                while (rs.next()) {
+                    counts.put(rs.getLong("record_id"), rs.getInt("set_count"));
+                }
+            }
+        }
+        return counts;
+    }
+
+    // 통계용 회원 전체 세트 조회 (다른 회원의 기록은 제외)
+    public Map<Long, ArrayList<SetRecord>> selectAll(long memberId)
+            throws SQLException {
+        Map<Long, ArrayList<SetRecord>> result = new HashMap<>();
+        String sql = """
+                SELECT s.set_record_id, s.record_id, s.set_no,
+                       s.weight_kg, s.reps, s.rest_seconds
+                FROM set_record s
+                JOIN workout_record r ON r.record_id = s.record_id
+                WHERE r.member_id = ?
+                ORDER BY s.record_id, s.set_no
+                """;
+        try (Connection con = JDBCConnector.getConnection();
+             PreparedStatement pstmt = con.prepareStatement(sql)) {
+            pstmt.setLong(1, memberId);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                while (rs.next()) {
+                    long recordId = rs.getLong("record_id");
+                    int rest = rs.getInt("rest_seconds");
+                    Integer restSeconds = rs.wasNull() ? null : rest;
+                    SetRecord set = new SetRecord(rs.getLong("set_record_id"),
+                            recordId, rs.getInt("set_no"), rs.getBigDecimal("weight_kg"),
+                            rs.getInt("reps"), restSeconds);
+                    result.computeIfAbsent(recordId, id -> new ArrayList<>()).add(set);
+                }
+            }
+        }
+        return result;
     }
 
     // 세트기록 등록

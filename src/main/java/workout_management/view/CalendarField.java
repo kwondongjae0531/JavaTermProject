@@ -8,10 +8,32 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import workout_management.domain.WorkoutRecord;
+import workout_management.util.AppTheme;
 
 public class CalendarField extends JTextField {
 
     private final boolean allowEmpty;
+    private Set<LocalDate> recordedDates = Set.of();
+
+    public void setRecordedDates(Collection<LocalDate> dates) {
+        recordedDates = Set.copyOf(dates);
+    }
+
+    // 실제 저장된 세트가 한 개 이상 있는 날짜만 표시합니다.
+    static Set<LocalDate> recordedDates(
+            Collection<WorkoutRecord> records, Map<Long, Integer> counts) {
+        Set<LocalDate> dates = new HashSet<>();
+        for (WorkoutRecord record : records) {
+            if (counts.getOrDefault(record.getRecordId(), 0) > 0)
+                dates.add(record.getWorkoutDate());
+        }
+        return dates;
+    }
 
     public CalendarField(LocalDate date, boolean allowEmpty) {
 
@@ -72,22 +94,32 @@ public class CalendarField extends JTextField {
                 Dialog.ModalityType.APPLICATION_MODAL);
 
         JPanel root = new JPanel(
-                new BorderLayout(0, 15));
+                new BorderLayout(0, 12));
 
         root.setBorder(
-                new EmptyBorder(15, 15, 15, 15));
+                new EmptyBorder(16, 18, 16, 18));
+
+        root.setBackground(AppTheme.BG);
 
         // 상단 연도 및 월 선택
         JPanel header = new JPanel(new BorderLayout());
+        header.setOpaque(false);
 
         JLabel monthLabel = new JLabel(
                 "", SwingConstants.CENTER);
 
         monthLabel.setFont(
-                workout_management.util.AppTheme.font(Font.BOLD, 17));
+                AppTheme.bold(17));
 
-        JButton previous = new JButton("‹");
-        JButton next = new JButton("›");
+        monthLabel.setForeground(AppTheme.TEXT);
+        JButton previous = new CalendarButton("‹", false, 34, 34);
+        JButton next = new CalendarButton("›", false, 34, 34);
+        previous.setFont(AppTheme.regular(23));
+        next.setFont(AppTheme.regular(23));
+        previous.setToolTipText("이전 달");
+        next.setToolTipText("다음 달");
+        previous.getAccessibleContext().setAccessibleName("이전 달");
+        next.getAccessibleContext().setAccessibleName("다음 달");
 
         header.add(previous, BorderLayout.WEST);
         header.add(monthLabel, BorderLayout.CENTER);
@@ -97,7 +129,9 @@ public class CalendarField extends JTextField {
 
         // 달력 영역
         JPanel days = new JPanel(
-                new GridLayout(7, 7, 4, 4));
+                new GridLayout(7, 7, 3, 3));
+        days.setOpaque(false);
+        days.setPreferredSize(new Dimension(354, 284));
 
         Runnable render = () -> {
 
@@ -117,6 +151,8 @@ public class CalendarField extends JTextField {
                 JLabel label = new JLabel(
                         weekday, SwingConstants.CENTER);
 
+                label.setFont(AppTheme.regular(12));
+                label.setForeground(AppTheme.MUTED);
                 days.add(label);
             }
 
@@ -136,39 +172,12 @@ public class CalendarField extends JTextField {
 
                 LocalDate date = month[0].atDay(day);
 
-                JButton dayButton =
-                        new JButton(String.valueOf(day));
-
-                dayButton.setUI(
-                        new javax.swing.plaf.basic.BasicButtonUI());
-
-                dayButton.setPreferredSize(
-                        new Dimension(42, 42));
-
-                dayButton.setFont(
-                        workout_management.util.AppTheme.font(Font.PLAIN, 14));
-
-                dayButton.setMargin(new Insets(0, 0, 0, 0));
-                dayButton.setBorder(new EmptyBorder(0, 0, 0, 0));
-                dayButton.setFocusPainted(false);
-                dayButton.setHorizontalAlignment(SwingConstants.CENTER);
-                dayButton.setCursor(new Cursor(Cursor.HAND_CURSOR));
-
-                // 선택된 날짜 표시
-                if (date.equals(selected)) {
-
-                    dayButton.setBackground(
-                            new Color(39, 42, 47));
-
-                    dayButton.setForeground(Color.WHITE);
-                    dayButton.setOpaque(true);
-                    dayButton.setBorderPainted(false);
-
-                } else if (date.equals(LocalDate.now())) {
-
-                    dayButton.setFont(
-                            workout_management.util.AppTheme.font(Font.BOLD, 14));
-                }
+                boolean recorded = recordedDates.contains(date);
+                JButton dayButton = new DayButton(day, recorded,
+                        date.equals(selected), date.equals(LocalDate.now()));
+                dayButton.getAccessibleContext().setAccessibleName(
+                        date.toString() + (recorded ? " · 운동한 날" : ""));
+                if (recorded) dayButton.setToolTipText("운동한 날");
 
                 dayButton.addActionListener(e -> {
 
@@ -198,10 +207,11 @@ public class CalendarField extends JTextField {
         root.add(days, BorderLayout.CENTER);
 
         // 하단 버튼
-        JPanel bottom = new JPanel(new FlowLayout());
+        JPanel bottom = new JPanel(new FlowLayout(FlowLayout.CENTER, 8, 0));
+        bottom.setOpaque(false);
 
-        JButton todayButton = new JButton("오늘");
-        JButton cancelButton = new JButton("취소");
+        JButton todayButton = new CalendarButton("오늘", true, 86, 34);
+        JButton cancelButton = new CalendarButton("취소", false, 86, 34);
 
         todayButton.addActionListener(e -> {
 
@@ -217,7 +227,7 @@ public class CalendarField extends JTextField {
         if (allowEmpty) {
 
             JButton clearButton =
-                    new JButton("전체 날짜");
+                    new CalendarButton("전체 날짜", false, 94, 34);
 
             clearButton.addActionListener(e -> {
 
@@ -230,7 +240,31 @@ public class CalendarField extends JTextField {
 
         bottom.add(cancelButton);
 
-        root.add(bottom, BorderLayout.SOUTH);
+        JPanel footer = new JPanel(new BorderLayout(0, 10));
+        footer.setOpaque(false);
+        JPanel legend = new JPanel(new FlowLayout(FlowLayout.CENTER, 5, 0));
+        legend.setOpaque(false);
+        JLabel dot = new JLabel(new Icon() {
+            public int getIconWidth() { return 7; }
+            public int getIconHeight() { return 7; }
+            public void paintIcon(Component c, Graphics graphics, int x, int y) {
+                Graphics2D g = (Graphics2D) graphics.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                        RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(AppTheme.GREEN);
+                g.fillOval(x, y, 7, 7);
+                g.dispose();
+            }
+        });
+        JLabel legendText = new JLabel("운동한 날");
+        legendText.setFont(AppTheme.regular(12));
+        legendText.setForeground(AppTheme.MUTED);
+        legend.add(dot);
+        legend.add(legendText);
+        legend.setVisible(!recordedDates.isEmpty());
+        footer.add(legend, BorderLayout.NORTH);
+        footer.add(bottom, BorderLayout.SOUTH);
+        root.add(footer, BorderLayout.SOUTH);
 
         render.run();
 
@@ -238,9 +272,100 @@ public class CalendarField extends JTextField {
         dialog.setDefaultCloseOperation(
                 JDialog.DISPOSE_ON_CLOSE);
 
-        dialog.setSize(400, 430);
+        dialog.pack();
         dialog.setResizable(false);
         dialog.setLocationRelativeTo(this);
         dialog.setVisible(true);
+    }
+
+    // 기본 Look & Feel의 사각 배경 대신 둥근 배경을 직접 그립니다.
+    private static class CalendarButton extends JButton {
+        private final boolean primary;
+
+        CalendarButton(String text, boolean primary, int width, int height) {
+            super(text);
+            this.primary = primary;
+            setUI(new javax.swing.plaf.basic.BasicButtonUI());
+            setPreferredSize(new Dimension(width, height));
+            setFont(AppTheme.regular(13));
+            setForeground(primary ? AppTheme.BG : AppTheme.TEXT);
+            setOpaque(false);
+            setContentAreaFilled(false);
+            setBorderPainted(false);
+            setFocusPainted(false);
+            setBorder(new EmptyBorder(0, 0, 0, 0));
+            setRolloverEnabled(true);
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                    RenderingHints.VALUE_ANTIALIAS_ON);
+            int w = getWidth() - 2, h = getHeight() - 2;
+            g.setColor(primary ? (getModel().isPressed() ? AppTheme.MUTED : AppTheme.TEXT)
+                    : (getModel().isRollover() || getModel().isPressed()
+                    ? AppTheme.FIELD : AppTheme.CARD));
+            g.fillRoundRect(1, 1, w, h, h, h);
+            if (hasFocus()) {
+                g.setColor(primary ? AppTheme.LINE : AppTheme.MUTED);
+                g.drawRoundRect(2, 2, w - 2, h - 2, h - 2, h - 2);
+            }
+            g.dispose();
+            super.paintComponent(graphics);
+        }
+    }
+
+    private static final class DayButton extends JButton {
+        private final boolean recorded;
+        private final boolean selected;
+        private final boolean today;
+
+        DayButton(int day, boolean recorded, boolean selected, boolean today) {
+            super(String.valueOf(day));
+            this.recorded = recorded;
+            this.selected = selected;
+            this.today = today;
+            setUI(new javax.swing.plaf.basic.BasicButtonUI());
+            setPreferredSize(new Dimension(42, 38));
+            setFont(today || selected ? AppTheme.bold(14) : AppTheme.regular(14));
+            setForeground(AppTheme.TEXT);
+            setOpaque(false);
+            setContentAreaFilled(false);
+            setBorderPainted(false);
+            setFocusPainted(false);
+            setRolloverEnabled(true);
+            setBorder(new EmptyBorder(0, 0, 7, 0));
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                    RenderingHints.VALUE_ANTIALIAS_ON);
+            int w = Math.min(42, getWidth() - 4);
+            int h = getHeight() - 2;
+            int x = (getWidth() - w) / 2;
+            if (selected || getModel().isRollover() || getModel().isPressed()) {
+                g.setColor(selected ? AppTheme.LINE : AppTheme.CARD);
+                g.fillRoundRect(x, 1, w, h, 16, 16);
+            }
+            if (hasFocus()) {
+                g.setColor(AppTheme.MUTED);
+                g.drawRoundRect(x, 1, w - 1, h - 1, 16, 16);
+            }
+            g.dispose();
+            super.paintComponent(graphics);
+            if (recorded) {
+                g = (Graphics2D) graphics.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                        RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(AppTheme.GREEN);
+                g.fillOval((getWidth() - 6) / 2, getHeight() - 9, 6, 6);
+                g.dispose();
+            }
+        }
     }
 }

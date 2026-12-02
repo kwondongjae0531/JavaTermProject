@@ -44,8 +44,25 @@ public class DashboardPanel extends JPanel {
             button("운동 기록하기", true);
 
     private final JPanel cards = vertical();
+    private final JButton routineStart = button("지난 루틴으로 시작", false);
+    private Consumer<LocalDate> onRoutineStart = d -> {};
+    private final Map<LocalDate, String> recentRoutines = new LinkedHashMap<>();
+
+    public void setRoutineStart(Consumer<LocalDate> action) { onRoutineStart = action; }
+
+    private void showRoutineChoices() {
+        JPopupMenu popup = new JPopupMenu();
+        for (var entry : recentRoutines.entrySet()) {
+            JMenuItem item = new JMenuItem(entry.getValue());
+            item.addActionListener(e -> onRoutineStart.accept(entry.getKey()));
+            popup.add(item);
+        }
+        if (popup.getComponentCount() > 0) popup.show(routineStart, 0, routineStart.getHeight());
+    }
 
     private boolean refreshQueued;
+    private final JLabel savedFeedback = label("✓  운동 기록을 저장했어요.", 12, GREEN);
+    private final javax.swing.Timer feedbackTimer = new javax.swing.Timer(3500, e -> clearSavedFeedback());
 
     private record Entry(
             WorkoutRecord record,
@@ -92,7 +109,7 @@ public class DashboardPanel extends JPanel {
         calendar.getAccessibleContext()
                 .setAccessibleName("운동 날짜 선택");
 
-        calendar.addActionListener(e -> openCalendar());
+        calendar.addActionListener(e -> runAction(this::openCalendar));
 
         JPanel dateActions = new JPanel(new BorderLayout());
 
@@ -129,6 +146,10 @@ public class DashboardPanel extends JPanel {
 
         top.add(summary);
         top.add(Box.createVerticalStrut(10));
+        savedFeedback.setVisible(false);
+        savedFeedback.setBorder(new EmptyBorder(2, 4, 8, 4));
+        feedbackTimer.setRepeats(false);
+        top.add(savedFeedback);
 
         // 운동 시작 및 이어서 기록
 
@@ -137,6 +158,10 @@ public class DashboardPanel extends JPanel {
         startButton.addActionListener(e -> onStart.run());
 
         top.add(startButton);
+        fullWidth(routineStart, 42);
+        routineStart.setVisible(false);
+        routineStart.addActionListener(e -> showRoutineChoices());
+        top.add(routineStart);
         top.add(Box.createVerticalStrut(20));
 
         top.add(historyTitle);
@@ -186,7 +211,10 @@ public class DashboardPanel extends JPanel {
         runAction(this::refresh);
     }
 
-    private void openCalendar() {
+    private void openCalendar() throws SQLException {
+
+        dateField.setRecordedDates(CalendarField.recordedDates(
+                controller.getRecords(), controller.getSetCounts()));
 
         Action action = dateField.getActionMap().get("calendar");
 
@@ -212,7 +240,22 @@ public class DashboardPanel extends JPanel {
             dateField.setDate(LocalDate.now());
     }
 
+    public void showSavedFeedback() {
+        savedFeedback.setVisible(true);
+        feedbackTimer.restart();
+        revalidate();
+        repaint();
+    }
+
+    public void clearSavedFeedback() {
+        feedbackTimer.stop();
+        savedFeedback.setVisible(false);
+        revalidate();
+        repaint();
+    }
+
     private void refreshLater() {
+        clearSavedFeedback();
 
         if (refreshQueued) return;
 
@@ -307,7 +350,7 @@ public class DashboardPanel extends JPanel {
         if (totalSets > 0) {
 
             startButton.setText(
-                    date.equals(LocalDate.now())
+                    date.equals(LocalDate.now()) && !WorkoutDayDialog.isWorkoutFinished(controller.getMemberId(), date)
                             ? "운동 이어서 기록"
                             : "운동 기록 수정");
 
@@ -316,6 +359,25 @@ public class DashboardPanel extends JPanel {
             startButton.setText("운동 기록하기");
         }
 
+        recentRoutines.clear();
+        if (date.equals(LocalDate.now()) && records.isEmpty()) {
+            Map<Long, Integer> counts = controller.getSetCounts();
+            Map<LocalDate, List<WorkoutRecord>> byDay = new TreeMap<>(Comparator.reverseOrder());
+            for (WorkoutRecord r : controller.getRecords()) {
+                if (r.getWorkoutDate().isBefore(date) && counts.getOrDefault(r.getRecordId(), 0) > 0
+                        && exerciseMap.containsKey(r.getExerciseId())) {
+                    byDay.computeIfAbsent(r.getWorkoutDate(), d -> new ArrayList<>()).add(r);
+                }
+            }
+            for (var entry : byDay.entrySet()) {
+                if (recentRoutines.size() >= 4) break;
+                List<WorkoutRecord> rs = entry.getValue();
+                String parts = String.join(" · ", rs.stream().map(r -> exerciseMap.get(r.getExerciseId()).getBodyPart()).distinct().toList());
+                recentRoutines.put(entry.getKey(), entry.getKey().format(DateTimeFormatter.ofPattern("M/d"))
+                        + " · " + parts + " · " + rs.size() + "종목");
+            }
+        }
+        routineStart.setVisible(!recentRoutines.isEmpty());
         cards.removeAll();
 
         if (groups.isEmpty()) {
@@ -473,26 +535,8 @@ public class DashboardPanel extends JPanel {
         RoundedPanel empty =
                 new RoundedPanel(CARD, CARD_ARC);
 
-        empty.setLayout(
-                new BoxLayout(empty, BoxLayout.Y_AXIS));
-
-        empty.setBorder(
-                new EmptyBorder(30, 12, 30, 12));
-
-        JLabel icon = new JLabel(
-                new NavigationIcon("WORKOUT"));
-
-        icon.setForeground(MUTED);
-        icon.setAlignmentX(Component.CENTER_ALIGNMENT);
-
-        JLabel title = bold(
-                "아직 운동 기록이 없어요.", 14, TEXT);
-
-        title.setAlignmentX(Component.CENTER_ALIGNMENT);
-
-        empty.add(icon);
-        empty.add(Box.createVerticalStrut(12));
-        empty.add(title);
+        empty.setLayout(new BorderLayout());
+        empty.add(ViewSupport.emptyState("WORKOUT", "아직 운동 기록이 없어요."));
 
         return empty;
     }

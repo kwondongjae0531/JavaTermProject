@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public class WorkoutController {
 
@@ -24,6 +25,10 @@ public class WorkoutController {
 
     public WorkoutController(Member member) {
         this.memberId = member.getMemberId();
+    }
+
+    public long getMemberId() {
+        return memberId;
     }
 
     // 운동 종목 조회
@@ -275,6 +280,14 @@ public class WorkoutController {
             throws SQLException {
 
         return setRepository.select(memberId, recordId);
+    }
+
+    public Map<Long, Integer> getSetCounts() throws SQLException {
+        return setRepository.selectCounts(memberId);
+    }
+
+    public Map<Long, ArrayList<SetRecord>> getAllSets() throws SQLException {
+        return setRepository.selectAll(memberId);
     }
 
     // 세트 등록

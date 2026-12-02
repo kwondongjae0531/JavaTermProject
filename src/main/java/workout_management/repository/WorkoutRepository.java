@@ -392,6 +392,26 @@ public class WorkoutRepository {
                     }
                 }
 
+                // 남은 세트 번호를 1부터 연속으로 정리합니다.
+                // 기존 번호 오름차순으로 낮추면 UNIQUE(record_id, set_no) 충돌을 피할 수 있습니다.
+                ArrayList<Long> remainingIds = new ArrayList<>();
+                try (PreparedStatement pstmt = con.prepareStatement(
+                        "SELECT set_record_id FROM set_record WHERE record_id = ? ORDER BY set_no")) {
+                    pstmt.setLong(1, recordId);
+                    try (ResultSet rs = pstmt.executeQuery()) {
+                        while (rs.next()) remainingIds.add(rs.getLong(1));
+                    }
+                }
+                try (PreparedStatement pstmt = con.prepareStatement(
+                        "UPDATE set_record SET set_no = ? WHERE record_id = ? AND set_record_id = ?")) {
+                    for (int i = 0; i < remainingIds.size(); i++) {
+                        pstmt.setInt(1, i + 1);
+                        pstmt.setLong(2, recordId);
+                        pstmt.setLong(3, remainingIds.get(i));
+                        if (pstmt.executeUpdate() != 1) throw new SQLException("세트 번호 정리 실패");
+                    }
+                }
+
                 // 세트가 하나도 남지 않았다면
                 // 운동 기록도 함께 삭제
 
